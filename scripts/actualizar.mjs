@@ -515,6 +515,10 @@ async function main() {
             || (antes?.ad?.length || !previo ? `${String(item.fa || item.a || AHORA.toISOString()).slice(0, 10)}T00:00` : AHORA.toISOString().slice(0, 16));
         }
         item.g = grupoDe(item);
+        // vg: cuándo vimos que cambiaba de estado (para avisar en las alertas de adjudicaciones, anulaciones…).
+        // Solo se guarda si ha cambiado alguna vez; si no, cuenta vt (cuando apareció).
+        if (antes?.g && antes.g !== item.g) item.vg = AHORA.toISOString().slice(0, 16);
+        else if (antes?.vg) item.vg = antes.vg;
         if (conservar(item)) { porId.set(id, item); if (!antes) altas++; }
         else if (porId.delete(id)) bajas++;
       }
@@ -546,7 +550,9 @@ async function main() {
     if (!item.s) item.s = 'PUB';
     if (!item.vt) item.vt = `${item.fp || item.a}T00:00`;
     if (item.ad?.length && !item.vadj) item.vadj = `${String(item.fa || item.a || AHORA.toISOString()).slice(0, 10)}T00:00`;
-    item.g = grupoDe(item);
+    const g = grupoDe(item);
+    if (item.g && g !== item.g) item.vg = AHORA.toISOString().slice(0, 16); // p. ej. se cerró el plazo: pasa a evaluación
+    item.g = g;
     if (!conservar(item)) { porId.delete(id); retiradas++; }
   }
 

@@ -1,6 +1,8 @@
 // Envío diario de alertas por email.
-// Lee las alertas confirmadas de Cloudflare D1, busca las licitaciones en plazo aparecidas desde el último
-// envío de cada alerta y manda un único email por persona (con todas sus alertas) a través de Brevo.
+// Lee las alertas confirmadas de Cloudflare D1 y, para cada una, busca desde su último envío:
+//   - las licitaciones en plazo aparecidas,
+//   - las que han cambiado de estado (anuncio previo, evaluación, adjudicada, formalizada, anulada; campo vg),
+// y manda un único email por persona (con todas sus alertas) a través de Brevo.
 //
 // Variables de entorno (secretos de GitHub):
 //   CF_ACCOUNT_ID, CF_D1_ID, CF_API_TOKEN  acceso a la base de datos D1
@@ -10,7 +12,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { coincide, emailDiario, enviarEmail, normalizarFiltros, esAlertaEmpresa, emailConfirmacion } from '../lib/alertas.mjs';
+import { coincide, emailDiario, enviarEmail, normalizarFiltros, esAlertaEmpresa, emailConfirmacion, ESTADOS_ALERTA } from '../lib/alertas.mjs';
 
 const DIR_DATOS = process.env.DIR_DATOS || 'public/data';
 const SITIO = process.env.SITIO || 'https://licitaempresa.es';
@@ -84,6 +86,23 @@ async function main() {
     return adjudicadas;
   }
 
+  // Cambios de estado (todas las licitaciones que no están en plazo), solo se cargan si hay alguna alerta normal
+  let otrosEstados = null;
+  const ESTADOS = new Set(ESTADOS_ALERTA.map(([g]) => g));
+  async function cargarOtrosEstados() {
+    if (otrosEstados) return otrosEstados;
+    otrosEstados = [];
+    // Anuncios previos (y algún otro estado) también pueden estar en el archivo de abiertas
+    const archivos = [indice.archivos.abiertas.f, ...(indice.archivos.historico || []).map((h) => h.f)];
+    for (const f of archivos) {
+      for (const x of JSON.parse(await fs.readFile(path.join(DIR_DATOS, f), 'utf8')).items) {
+        if (ESTADOS.has(x.g)) otrosEstados.push(x);
+      }
+    }
+    log(`${otrosEstados.length} licitaciones en otros estados cargadas`);
+    return otrosEstados;
+  }
+
   // Borrar las alertas que nadie confirmó en 7 días (no se guardan emails sin consentimiento confirmado).
   let recordatorios = 0;
   if (!process.env.ALERTAS_JSON) {
@@ -135,7 +154,18 @@ async function main() {
         : abiertas
           .filter((x) => (x.vt || '') > desde && coincide(x, filtros))
           .sort((x, y) => (x.f || '9999') < (y.f || '9999') ? -1 : 1); // las que cierran antes, primero
-      if (items.length) secciones.push({ alerta: { id: a.id, filtros }, items });
+      // Cambios de estado desde el último aviso (vg: cuándo cambió; si nunca cambió, vt: cuándo apareció)
+      const estados = {};
+      let nCambios = 0;
+      if (!esAlertaEmpresa(filtros)) {
+        for (const x of await cargarOtrosEstados()) {
+          if ((x.vg || x.vt || '') <= desde || !coincide(x, filtros)) continue;
+          (estados[x.g] ||= []).push(x);
+          nCambios++;
+        }
+        for (const l of Object.values(estados)) l.sort((x, y) => ((y.i || 0) - (x.i || 0))); // los de más importe, primero
+      }
+      if (items.length || nCambios) secciones.push({ alerta: { id: a.id, filtros }, items, estados });
     }
     if (!secciones.length) { sinNovedades++; await marcarEnviado(email); continue; }
     if (enviados >= MAX_EMAILS) { aplazados++; continue; } // se enviarán mañana, con las novedades acumuladas
