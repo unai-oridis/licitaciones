@@ -123,6 +123,15 @@ input:focus, select:focus { border-color: var(--accent); background: var(--surfa
 .busca select.con-prov { color: var(--accent); font-weight: 700; }
 .cpv-codigo, .cpv-sub { margin-top: 8px; }
 .cpv-sub { color: var(--accent); font-weight: 600; }
+.cpv-busca { position: relative; }
+.cpv-busca[hidden] { display: none; }
+.cpv-sugerencias { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px; list-style: none; background: var(--surface, #fff);
+  border: 1px solid var(--line-strong, #cfdbe3); border-radius: 12px; box-shadow: 0 10px 30px rgba(23, 50, 77, .15); max-height: 340px; overflow: auto; min-width: min(520px, 90vw); }
+.cpv-sugerencias[hidden] { display: none; }
+.cpv-sugerencias li { padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 14px; line-height: 1.3; }
+.cpv-sugerencias li b { font-variant-numeric: tabular-nums; margin-right: 6px; color: var(--accent); }
+.cpv-sugerencias li[aria-selected="true"], .cpv-sugerencias li:hover { background: var(--cielo, #EEF6FA); }
+.cpv-sugerencias .vacio { cursor: default; color: var(--muted); }
 .cpv-sub[hidden] { display: none; }
 .c-cpv, .c-tipo, .c-importe, .c-dias { align-self: start; }
 .cpv-codigo[hidden] { display: none; }
@@ -328,8 +337,12 @@ dialog::backdrop { background: rgba(23, 50, 77, .55); }
       <label for="cpvSelect">Sector o código CPV</label>
       <select id="cpvSelect"><option value="">Todos los sectores</option></select>
       <select id="cpvSub" class="cpv-sub" hidden aria-label="Concretar el sector"></select>
-      <input type="text" id="cpvEntrada" class="cpv-codigo" hidden placeholder="Código, p. ej. 45233, e Intro" autocomplete="off" inputmode="numeric"
+      <div class="cpv-busca" id="cpvBusca" hidden>
+      <input type="text" id="cpvEntrada" class="cpv-codigo" placeholder="Código (hasta 8 cifras) o palabra: catering…" autocomplete="off"
+        role="combobox" aria-autocomplete="list" aria-controls="cpvSugerencias" aria-expanded="false"
         title="«55» incluye todos los códigos que empiezan por 55.">
+      <ul class="cpv-sugerencias" id="cpvSugerencias" role="listbox" hidden></ul>
+      </div>
     </div>
     <div class="campo c-tipo">
       <label for="tipo">Tipo de contrato</label>
@@ -496,29 +509,72 @@ dialog::backdrop { background: rgba(23, 50, 77, .55); }
     ['92','Ocio, cultura y deporte'],['98','Otros servicios comunitarios y personales'],
   ];
   const nombreCPV = new Map(CPV_SECTORES);
-  // Subsectores (grupos CPV de 3 cifras), en /cpv-grupos.json; se cargan la primera vez que hacen falta
-  let gruposCPV = null, sectorActivo = '';
-  async function cargarGrupos() {
-    if (gruposCPV) return gruposCPV;
+  // Vocabulario CPV completo (9.454 códigos, hasta 8 cifras) en /cpv-todos.json: [[código sin ceros finales, nombre], …].
+  // Se carga la primera vez que hace falta (al concretar un sector o al buscar un código).
+  let todosCPV = null, hijosCPV = null, sectorActivo = '';
+  const cpv8 = (c) => c.padEnd(8, '0');
+  async function cargarCPV() {
+    if (todosCPV) return todosCPV;
     try {
-      gruposCPV = await (await fetch('/cpv-grupos.json')).json();
-      for (const l of Object.values(gruposCPV)) for (const [c, n] of l) if (!nombreCPV.has(c)) nombreCPV.set(c, n);
-    } catch { gruposCPV = {}; }
-    return gruposCPV;
+      todosCPV = await (await fetch('/cpv-todos.json')).json();
+      const existe = new Set(todosCPV.map(([c]) => c));
+      hijosCPV = new Map();
+      for (const [c, n] of todosCPV) {
+        if (!nombreCPV.has(c)) nombreCPV.set(c, n);
+        let padre = c.slice(0, -1);
+        while (padre.length >= 2 && !existe.has(padre)) padre = padre.slice(0, -1);
+        if (padre.length >= 2 && padre !== c) (hijosCPV.get(padre) || hijosCPV.set(padre, []).get(padre)).push([c, n]);
+      }
+    } catch { todosCPV = []; hijosCPV = new Map(); }
+    return todosCPV;
   }
+  const padreCPV = (c) => { let p = c.slice(0, -1); while (p.length >= 2 && !nombreCPV.has(p)) p = p.slice(0, -1); return p.length >= 2 ? p : ''; };
+  // Desplegable para concretar: muestra los códigos que cuelgan del último elegido (o sus hermanos si ya no hay más nivel)
   async function pintarSub() {
     const sel = $('cpvSub');
-    // El sector activo deja de estarlo si ya no queda ningún código suyo elegido
     if (sectorActivo && !f.cpv.some((c) => c.startsWith(sectorActivo))) sectorActivo = '';
     if (!sectorActivo) { sel.hidden = true; return; }
-    const grupos = (await cargarGrupos())[sectorActivo] || [];
-    const libres = grupos.filter(([c]) => !f.cpv.includes(c));
+    await cargarCPV();
+    let base = sectorActivo, lista = hijosCPV.get(base) || [];
+    if (!lista.length) { base = padreCPV(sectorActivo); lista = base ? hijosCPV.get(base) || [] : []; }
+    const libres = lista.filter(([c]) => !f.cpv.includes(c));
     if (!libres.length) { sel.hidden = true; return; }
-    const general = f.cpv.includes(sectorActivo);
-    sel.innerHTML = `<option value="">${general ? `↳ Concretar ${sectorActivo}: elige subsector` : `↳ Añadir otro subsector de ${sectorActivo}`}</option>`
-      + libres.map(([c, n]) => `<option value="${c}">${c} · ${esc(n)}</option>`).join('');
+    const concretar = f.cpv.includes(base);
+    sel.dataset.base = base;
+    sel.innerHTML = `<option value="">${concretar ? `↳ Concretar ${base}: elige uno más específico` : `↳ Añadir otro de ${base}`}</option>`
+      + libres.map(([c, n]) => `<option value="${c}">${cpv8(c)} · ${esc(n)}</option>`).join('');
     sel.hidden = false;
     pintarControlesChips();
+  }
+  // Buscador de códigos: por cifras (45233…) o por palabras (catering escolar)
+  let sugerencias = [], sugSel = -1;
+  async function buscarCPV(texto) {
+    const ul = $('cpvSugerencias');
+    const q = texto.trim();
+    if (q.length < 2) { ul.hidden = true; $('cpvEntrada').setAttribute('aria-expanded', 'false'); return; }
+    await cargarCPV();
+    if (/^\d/.test(q)) {
+      const d = q.replace(/\D/g, '').slice(0, 8);
+      const pref = d.replace(/0+$/, '').length >= 2 ? d.replace(/0+$/, '') : d;
+      sugerencias = todosCPV.filter(([c]) => cpv8(c).startsWith(d) || c.startsWith(pref)).sort((a, b) => a[0].length - b[0].length || (a[0] < b[0] ? -1 : 1)).slice(0, 30);
+    } else {
+      const palabras = quitarTildes(q).split(/\s+/).filter((w) => w.length > 1);
+      sugerencias = todosCPV.filter(([, n]) => { const t = quitarTildes(n); return palabras.every((w) => t.includes(w)); })
+        .sort((a, b) => a[0].length - b[0].length || a[1].length - b[1].length).slice(0, 30);
+    }
+    sugSel = sugerencias.length ? 0 : -1;
+    ul.innerHTML = sugerencias.length
+      ? sugerencias.map(([c, n], i) => `<li role="option" data-i="${i}" aria-selected="${i === sugSel}"><b>${cpv8(c)}</b>${esc(n)}</li>`).join('')
+      : '<li class="vacio">No hay ningún código con eso. Prueba con otra palabra o con menos cifras.</li>';
+    ul.hidden = false; $('cpvEntrada').setAttribute('aria-expanded', 'true');
+  }
+  function elegirSugerencia(i) {
+    const s = sugerencias[i];
+    if (!s) return;
+    if (!f.cpv.includes(s[0])) f.cpv.push(s[0]);
+    sectorActivo = s[0];
+    $('cpvEntrada').value = ''; $('cpvSugerencias').hidden = true; $('cpvBusca').hidden = true;
+    cambiar();
   }
   const GRUPOS = [
     ['A', 'En plazo'], ['P', 'Anuncio previo'], ['E', 'En evaluación'],
@@ -644,7 +700,7 @@ dialog::backdrop { background: rgba(23, 50, 77, .55); }
   // ---------- controles ----------
   function prepararControles() {
     $('cpvSelect').innerHTML = '<option value="">Todos los sectores</option>'
-      + '<option value="otro">✎ Escribir un código CPV…</option>'
+      + '<option value="otro">🔍 Buscar un código CPV (hasta 8 cifras)…</option>'
       + CPV_SECTORES.filter(([c]) => c.length === 2).map(([c, n]) => `<option value="${c}">${c} · ${esc(n)}</option>`).join('');
 
     let html = '<option value="">Toda España</option>';
@@ -665,7 +721,7 @@ dialog::backdrop { background: rgba(23, 50, 77, .55); }
   }
 
   function pintarControlesChips() {
-    if (!gruposCPV && f.cpv.some((c) => c.length > 2 && !nombreCPV.has(c))) cargarGrupos().then(pintarControlesChips);
+    if (!todosCPV && f.cpv.some((c) => !nombreCPV.has(c))) cargarCPV().then(pintarControlesChips);
     $('cpvChips').innerHTML = f.cpv.map((c) =>
       `<button type="button" class="chip" data-cpv="${c}" aria-label="Quitar CPV ${c}">${c}${nombreCPV.has(c) ? ' ' + esc(nombreCPV.get(c)) : ''}<span aria-hidden="true">×</span></button>`).join('');
   }
@@ -704,7 +760,7 @@ dialog::backdrop { background: rgba(23, 50, 77, .55); }
     $('cpvEntrada').setCustomValidity('');
     if (!f.cpv.includes(codigo)) f.cpv.push(codigo);
     $('cpvEntrada').value = '';
-    $('cpvEntrada').hidden = true;
+    $('cpvBusca').hidden = true; $('cpvSugerencias').hidden = true;
     cambiar();
   }
 
@@ -723,7 +779,7 @@ dialog::backdrop { background: rgba(23, 50, 77, .55); }
   function enlazar() {
     $('cpvSelect').addEventListener('change', (e) => {
       const v = e.target.value;
-      if (v === 'otro') { $('cpvEntrada').hidden = false; $('cpvEntrada').focus(); }
+      if (v === 'otro') { $('cpvBusca').hidden = false; $('cpvEntrada').focus(); cargarCPV(); }
       else if (v) { sectorActivo = v; if (!f.cpv.includes(v)) f.cpv.push(v); cambiar(); }
       e.target.value = '';
     });
@@ -731,14 +787,28 @@ dialog::backdrop { background: rgba(23, 50, 77, .55); }
     $('cpvSub').addEventListener('change', (e) => {
       const g = e.target.value;
       if (!g) return;
-      f.cpv = f.cpv.filter((c) => c !== sectorActivo);
+      // El código más concreto sustituye al general (5552 en vez de 555)
+      f.cpv = f.cpv.filter((c) => c !== e.target.dataset.base);
       if (!f.cpv.includes(g)) f.cpv.push(g);
+      sectorActivo = g;
       e.target.value = '';
       cambiar();
     });
-    $('cpvEntrada').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); añadirCPV(e.target.value); } });
-    $('cpvEntrada').addEventListener('change', (e) => { if (/^\d{2,}\s\S/.test(e.target.value)) añadirCPV(e.target.value); });
-    $('cpvEntrada').addEventListener('input', (e) => e.target.setCustomValidity(''));
+    $('cpvEntrada').addEventListener('input', (e) => { e.target.setCustomValidity(''); buscarCPV(e.target.value); });
+    $('cpvEntrada').addEventListener('keydown', (e) => {
+      const ul = $('cpvSugerencias');
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && sugerencias.length && !ul.hidden) {
+        e.preventDefault();
+        sugSel = (sugSel + (e.key === 'ArrowDown' ? 1 : -1) + sugerencias.length) % sugerencias.length;
+        ul.querySelectorAll('li').forEach((li, i) => li.setAttribute('aria-selected', String(i === sugSel)));
+        ul.children[sugSel]?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (!ul.hidden && sugSel >= 0) elegirSugerencia(sugSel); else añadirCPV(e.target.value);
+      } else if (e.key === 'Escape') { ul.hidden = true; }
+    });
+    $('cpvSugerencias').addEventListener('mousedown', (e) => { const li = e.target.closest('li[data-i]'); if (li) { e.preventDefault(); elegirSugerencia(Number(li.dataset.i)); } });
+    $('cpvEntrada').addEventListener('blur', () => setTimeout(() => { $('cpvSugerencias').hidden = true; }, 150));
     $('provSelect').addEventListener('change', (e) => {
       for (const p of e.target.value.split('+').filter(Boolean)) if (!f.prov.includes(p)) f.prov.push(p);
       e.target.value = ''; cambiar();
