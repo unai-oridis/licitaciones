@@ -1,10 +1,11 @@
 // Detección de una misma licitación publicada en varias fuentes.
 //
-// Fuentes (campo fu): E = Plataforma del Estado, A = plataformas agregadas, T = TED (UE), K = Euskadi (KontratazioA).
+// Fuentes (campo fu): E = Plataforma del Estado, A = plataformas agregadas, T = TED (UE), K = Euskadi (KontratazioA),
+// C = Cataluña (contractaciopublica.cat).
 // Si una licitación está en varias, se queda la de la fuente más completa y actual (RANGO) y se conserva la
 // primera vez que la vimos (vt, fp), para que las alertas no avisen dos veces.
 
-const RANGO = { K: 3, E: 2, A: 2, T: 1 };
+const RANGO = { K: 3, C: 3, E: 2, A: 2, T: 1 };
 const rango = (x) => RANGO[x.fu] ?? 2;
 
 const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');

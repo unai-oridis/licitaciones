@@ -20,6 +20,7 @@ import { XMLParser } from 'fast-xml-parser';
 import { COMUNIDADES, PROVINCIAS, provinciaDesdeNuts, provinciaDesdeCP, provinciaEnNuts } from './territorio.mjs';
 import { leerTED, aplicarResultado, DIAS_INICIALES_TED } from './fuente-ted.mjs';
 import { leerEuskadi, DIAS_INICIALES_EUSKADI } from './fuente-euskadi.mjs';
+import { leerCataluna, DIAS_INICIALES_CATALUNA } from './fuente-cataluna.mjs';
 import { clavesDe, indiceDuplicados, fusionarDuplicados } from './duplicados.mjs';
 
 const FEEDS = [
@@ -545,30 +546,64 @@ async function main() {
   // se conservan los datos, se recalculan los plazos y se siguen enviando las alertas. El resumen diario avisa.
   if (fallos === FEEDS.length) log('AVISO: no se pudo leer ninguna fuente. Se conservan los datos anteriores.');
 
+  // Guarda las licitaciones leídas de una fuente autonómica directa ({ id, item, primera }). Devuelve cuántas son nuevas.
+  // continua = la fuente ya se había leído antes (si no, es la primera carga y solo cuentan como nuevas
+  // para las alertas las publicadas en los últimos 4 días).
+  function guardarLicitaciones(lista, continua) {
+    const ahora16 = AHORA.toISOString().slice(0, 16);
+    const recientes = new Date(AHORA.getTime() - 4 * 864e5).toISOString().slice(0, 10);
+    let altas = 0;
+    for (const { id, item: nueva, primera } of lista) {
+      const antes = porId.get(id);
+      const vt = antes?.vt || (continua || primera >= recientes ? ahora16 : `${primera}T00:00`);
+      const item = { id, ...nueva, fp: antes?.fp || primera, vt };
+      if (item.ad?.length) item.vadj = antes?.vadj || (antes?.ad?.length || !continua ? `${String(item.fa || item.a).slice(0, 10)}T00:00` : ahora16);
+      item.g = grupoDe(item);
+      if (antes?.g && antes.g !== item.g) item.vg = ahora16;
+      else if (antes?.vg) item.vg = antes.vg;
+      if (conservar(item)) { porId.set(id, item); if (!antes) altas++; }
+      else porId.delete(id);
+    }
+    return altas;
+  }
+
+  // ---------- Cataluña (contractaciopublica.cat): la mayoría no llega por las plataformas agregadas ----------
+  if (process.env.SIN_CATALUNA !== '1') {
+    const previo = fuentesMeta.cataluna;
+    try {
+      const desde = previo?.hasta || new Date(AHORA.getTime() - DIAS_INICIALES_CATALUNA * 864e5).toISOString();
+      const r = await leerCataluna({ desde, primeraVez: !previo?.hasta, log });
+      const altas = guardarLicitaciones(r.licitaciones, Boolean(previo?.hasta));
+      fuentesMeta.cataluna = {
+        nombre: 'Cataluña (contractaciopublica.cat)',
+        // hasta: última actualización del conjunto de datos leída (la Generalitat lo actualiza una vez al día)
+        hasta: r.hasta || previo?.hasta || desde,
+        ultimaLectura: AHORA.toISOString(),
+        filas: r.filas,
+        maxHoras: 60,
+      };
+      log(`  Cataluña: ${r.filas} filas cambiadas · ${r.licitaciones.length} licitaciones · ${altas} nuevas${r.completo ? '' : ' · quedan más, sigue en la próxima'}`);
+    } catch (e) {
+      log(`  ERROR en Cataluña: ${e.message}. Se mantienen los datos anteriores de esta fuente.`);
+      fuentesMeta.cataluna = {
+        ...(previo || { nombre: 'Cataluña (contractaciopublica.cat)', maxHoras: 60 }),
+        error: String(e.message || e).slice(0, 200),
+        errorDesde: previo?.errorDesde || AHORA.toISOString(),
+        ultimoIntento: AHORA.toISOString(),
+      };
+    }
+  }
+
   // ---------- Euskadi (KontratazioA): casi no llega por las plataformas agregadas ----------
   if (process.env.SIN_EUSKADI !== '1') {
     const previo = fuentesMeta.euskadi;
-    const ahora16 = AHORA.toISOString().slice(0, 16);
     try {
       // Se relee el último día (la API filtra por días); la primera vez, DIAS_INICIALES_EUSKADI días y todas las abiertas.
       const base = previo?.hasta ? new Date(previo.hasta).getTime() : AHORA.getTime() - DIAS_INICIALES_EUSKADI * 864e5;
       const desde = new Date(base - 864e5).toISOString();
-      const recientes = new Date(AHORA.getTime() - 4 * 864e5).toISOString().slice(0, 10);
       const conocidas = new Set([...porId.keys()].filter((k) => k.startsWith('EUS/')));
       const r = await leerEuskadi({ desde, primeraVez: !previo?.hasta, conocidas, log });
-      let altas = 0;
-      for (const { id, item: nueva, primera } of r.licitaciones) {
-        const antes = porId.get(id);
-        // La primera vez solo cuentan como nuevas (para las alertas) las publicadas en los últimos 4 días.
-        const vt = antes?.vt || (previo?.hasta || primera >= recientes ? ahora16 : `${primera}T00:00`);
-        const item = { id, ...nueva, fp: antes?.fp || primera, vt };
-        if (item.ad?.length) item.vadj = antes?.vadj || (antes?.ad?.length || !previo?.hasta ? `${String(item.fa || item.a).slice(0, 10)}T00:00` : ahora16);
-        item.g = grupoDe(item);
-        if (antes?.g && antes.g !== item.g) item.vg = ahora16;
-        else if (antes?.vg) item.vg = antes.vg;
-        if (conservar(item)) { porId.set(id, item); if (!antes) altas++; }
-        else porId.delete(id);
-      }
+      const altas = guardarLicitaciones(r.licitaciones, Boolean(previo?.hasta));
       fuentesMeta.euskadi = {
         nombre: 'Euskadi (KontratazioA)',
         hasta: r.hasta ? `${r.hasta}T12:00:00Z` : (previo?.hasta || desde),
