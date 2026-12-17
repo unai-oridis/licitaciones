@@ -18,7 +18,9 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { XMLParser } from 'fast-xml-parser';
 import { COMUNIDADES, PROVINCIAS, provinciaDesdeNuts, provinciaDesdeCP, provinciaEnNuts } from './territorio.mjs';
-import { leerTED, aplicarResultado, clavesDe, indiceDuplicados, DIAS_INICIALES_TED } from './fuente-ted.mjs';
+import { leerTED, aplicarResultado, DIAS_INICIALES_TED } from './fuente-ted.mjs';
+import { leerEuskadi, DIAS_INICIALES_EUSKADI } from './fuente-euskadi.mjs';
+import { clavesDe, indiceDuplicados, fusionarDuplicados } from './duplicados.mjs';
 
 const FEEDS = [
   {
@@ -543,6 +545,49 @@ async function main() {
   // se conservan los datos, se recalculan los plazos y se siguen enviando las alertas. El resumen diario avisa.
   if (fallos === FEEDS.length) log('AVISO: no se pudo leer ninguna fuente. Se conservan los datos anteriores.');
 
+  // ---------- Euskadi (KontratazioA): casi no llega por las plataformas agregadas ----------
+  if (process.env.SIN_EUSKADI !== '1') {
+    const previo = fuentesMeta.euskadi;
+    const ahora16 = AHORA.toISOString().slice(0, 16);
+    try {
+      // Se relee el último día (la API filtra por días); la primera vez, DIAS_INICIALES_EUSKADI días y todas las abiertas.
+      const base = previo?.hasta ? new Date(previo.hasta).getTime() : AHORA.getTime() - DIAS_INICIALES_EUSKADI * 864e5;
+      const desde = new Date(base - 864e5).toISOString();
+      const recientes = new Date(AHORA.getTime() - 4 * 864e5).toISOString().slice(0, 10);
+      const conocidas = new Set([...porId.keys()].filter((k) => k.startsWith('EUS/')));
+      const r = await leerEuskadi({ desde, primeraVez: !previo?.hasta, conocidas, log });
+      let altas = 0;
+      for (const { id, item: nueva, primera } of r.licitaciones) {
+        const antes = porId.get(id);
+        // La primera vez solo cuentan como nuevas (para las alertas) las publicadas en los últimos 4 días.
+        const vt = antes?.vt || (previo?.hasta || primera >= recientes ? ahora16 : `${primera}T00:00`);
+        const item = { id, ...nueva, fp: antes?.fp || primera, vt };
+        if (item.ad?.length) item.vadj = antes?.vadj || (antes?.ad?.length || !previo?.hasta ? `${String(item.fa || item.a).slice(0, 10)}T00:00` : ahora16);
+        item.g = grupoDe(item);
+        if (antes?.g && antes.g !== item.g) item.vg = ahora16;
+        else if (antes?.vg) item.vg = antes.vg;
+        if (conservar(item)) { porId.set(id, item); if (!antes) altas++; }
+        else porId.delete(id);
+      }
+      fuentesMeta.euskadi = {
+        nombre: 'Euskadi (KontratazioA)',
+        hasta: r.hasta ? `${r.hasta}T12:00:00Z` : (previo?.hasta || desde),
+        ultimaLectura: AHORA.toISOString(),
+        fichas: r.fichas,
+        maxHoras: 84,
+      };
+      log(`  Euskadi: ${r.cambios} cambios en la lista · ${r.fichas} fichas leídas · ${altas} nuevas${r.completo ? '' : ' · cupo agotado, sigue en la próxima'}`);
+    } catch (e) {
+      log(`  ERROR en Euskadi: ${e.message}. Se mantienen los datos anteriores de esta fuente.`);
+      fuentesMeta.euskadi = {
+        ...(previo || { nombre: 'Euskadi (KontratazioA)', maxHoras: 84 }),
+        error: String(e.message || e).slice(0, 200),
+        errorDesde: previo?.errorDesde || AHORA.toISOString(),
+        ultimoIntento: AHORA.toISOString(),
+      };
+    }
+  }
+
   // ---------- TED (Diario Oficial de la Unión Europea): respaldo y contratos que no están en la Plataforma ----------
   if (process.env.SIN_TED !== '1') {
     const previo = fuentesMeta.ted;
@@ -595,21 +640,11 @@ async function main() {
     }
   }
 
-  // Si la Plataforma publica después una licitación que ya teníamos por TED, se queda la de la Plataforma
-  // (con más detalle), conservando cuándo la vimos por primera vez para no avisar dos veces.
+  // Una misma licitación en varias fuentes: se queda la más completa (Euskadi > Plataforma > TED),
+  // conservando cuándo la vimos por primera vez para no avisar dos veces.
   {
-    const duplicados = indiceDuplicados(porId.values());
-    let fusionadas = 0;
-    for (const [id, x] of porId) {
-      if (x.fu !== 'T') continue;
-      const otra = clavesDe(x).map((k) => duplicados.get(k)).find(Boolean);
-      if (!otra) continue;
-      if (x.vt && (!otra.vt || x.vt < otra.vt)) otra.vt = x.vt;
-      if (x.fp && (!otra.fp || x.fp < otra.fp)) otra.fp = x.fp;
-      porId.delete(id);
-      fusionadas++;
-    }
-    if (fusionadas) log(`  ${fusionadas} licitaciones de TED sustituidas por su versión de la Plataforma`);
+    const quitadas = fusionarDuplicados(porId);
+    if (quitadas) log(`  ${quitadas} licitaciones repetidas entre fuentes, unificadas`);
   }
 
   // Las licitaciones antiguas, sin municipio: se toma el de la sede del mismo organismo si ya lo conocemos.

@@ -430,7 +430,7 @@ async function main() {
         return s2 ? `${esc(c)} (<a href="${rutaSector(s2)}">${esc(s2.n)}</a>)` : esc(c); }).join('<br>')],
       ['Publicada', fechaTexto(x.fp)],
       ['Última actualización', fechaTexto(x.a)],
-      ['Fuente', x.fu === 'T' ? 'Diario Oficial de la Unión Europea (TED) · © Unión Europea' : x.id.startsWith('Plataformas') ? 'Plataformas autonómicas agregadas en la Plataforma de Contratación del Sector Público' : 'Plataforma de Contratación del Sector Público'],
+      ['Fuente', x.fu === 'K' ? 'KontratazioA, plataforma de contratación pública de Euskadi (Open Data Euskadi)' : x.fu === 'T' ? 'Diario Oficial de la Unión Europea (TED) · © Unión Europea' : x.id.startsWith('Plataformas') ? 'Plataformas autonómicas agregadas en la Plataforma de Contratación del Sector Público' : 'Plataforma de Contratación del Sector Público'],
     ].filter(([, v]) => v);
 
     let parecidas = (abiertasPorProv.get(x.p) || []).filter((o) => o !== x);
@@ -471,7 +471,7 @@ async function main() {
       ruta, titulo: cortado, descripcion: desc.slice(0, 300),
       migas: [['Inicio', '/'], ['Licitaciones', '/licitaciones/'], ...(conProv ? [[nombreProv, rutaProv(x.p)]] : []), [cortado.length > 50 ? cortado.slice(0, 48).replace(/\s+\S*$/, '') + '…' : cortado, ruta]],
       cuerpo,
-      pieDatos: x.fu === 'T' ? 'Información obtenida del Diario Oficial de la Unión Europea (TED, © Unión Europea). Antes de presentar una oferta, revisa los pliegos y los plazos en el anuncio oficial.' : 'Información obtenida de la Plataforma de Contratación del Sector Público (Ministerio de Hacienda). Antes de presentar una oferta, revisa los pliegos y los plazos en el anuncio oficial.',
+      pieDatos: x.fu === 'K' ? 'Información obtenida de KontratazioA, la plataforma de contratación pública de Euskadi (Open Data Euskadi). Antes de presentar una oferta, revisa los pliegos y los plazos en el anuncio oficial.' : x.fu === 'T' ? 'Información obtenida del Diario Oficial de la Unión Europea (TED, © Unión Europea). Antes de presentar una oferta, revisa los pliegos y los plazos en el anuncio oficial.' : 'Información obtenida de la Plataforma de Contratación del Sector Público (Ministerio de Hacienda). Antes de presentar una oferta, revisa los pliegos y los plazos en el anuncio oficial.',
     }), sitemap, adjudicada ? '0.4' : '0.5', x.a);
   }
   await fs.writeFile(path.join(RAIZ, 'licitacion', 'fichas.json'), JSON.stringify({ adjDesde, adjHasta: AHORA_MADRID.slice(0, 10), n: fichas.length }));
@@ -901,7 +901,7 @@ async function main() {
 
   <h2>Metodología</h2>
   <ul class="metodo">
-    <li><strong>Fuente:</strong> Plataforma de Contratación del Sector Público (Ministerio de Hacienda), incluidas las plataformas autonómicas que agrega, y Diario Oficial de la Unión Europea (TED). No incluye contratos menores.</li>
+    <li><strong>Fuente:</strong> Plataforma de Contratación del Sector Público (Ministerio de Hacienda), incluidas las plataformas autonómicas que agrega, KontratazioA (Euskadi) y Diario Oficial de la Unión Europea (TED). No incluye contratos menores.</li>
     <li><strong>Periodo:</strong> licitaciones publicadas o actualizadas en los últimos 6 meses.</li>
     <li><strong>Competencia y bajada:</strong> solo adjudicaciones de un único lote con el número de ofertas publicado. La bajada compara el importe adjudicado con el presupuesto base (sin IVA) y descarta valores imposibles (negativos o superiores al 70 %), que suelen deberse a errores de origen.</li>
     <li><strong>Importes:</strong> tal como los publica cada órgano de contratación, sin IVA.</li>

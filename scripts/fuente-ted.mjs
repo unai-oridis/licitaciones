@@ -135,37 +135,6 @@ export function leerAvisoTED(n) {
   return { id: `TED/${pid}`, item };
 }
 
-// ---------- duplicados ----------
-
-const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const idEvl = (u) => { const m = String(u || '').match(/idEvl=([^&#]+)/); try { return m ? decodeURIComponent(m[1]) : ''; } catch { return m ? m[1] : ''; } };
-const uuid = (u) => (String(u || '').toLowerCase().match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/) || [''])[0];
-
-// Claves con las que una misma licitación se reconoce en distintas fuentes.
-export function clavesDe(x, urls = [x.u]) {
-  const k = [];
-  for (const u of urls) {
-    const ev = idEvl(u); if (ev) k.push(`ev:${ev}`);
-    const id = uuid(u); if (id) k.push(`uu:${id}`);
-  }
-  const e = norm(x.e);
-  if (e.length >= 3) {
-    if (x.o) k.push(`eo:${e}|${norm(x.o)}`);
-    if (e.length >= 6 && x.f) k.push(`ef:${e}|${String(x.f).slice(0, 10)}`);
-    if (e.length >= 9 && x.p && x.p !== '00' && x.p !== '99') k.push(`ep:${e}|${x.p}`);
-  }
-  // Mismo título y mismo plazo (TED no siempre trae el expediente, y el organismo puede venir en otro idioma)
-  const t = norm(x.t).slice(0, 70);
-  if (t.length >= 35 && x.f) k.push(`tf:${t}|${String(x.f).slice(0, 10)}`);
-  return k;
-}
-
-export function indiceDuplicados(items) {
-  const idx = new Map();
-  for (const x of items) if (x.fu !== 'T') for (const k of clavesDe(x)) if (!idx.has(k)) idx.set(k, x);
-  return idx;
-}
-
 // ---------- lectura ----------
 
 // Devuelve { licitaciones: [{id, item, urls}], resultados: [aviso], hasta }
