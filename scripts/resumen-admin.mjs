@@ -71,6 +71,15 @@ async function main() {
     abiertas: abiertas.filter((x) => x.g === 'A' && (!x.f || x.f >= nowIso)).length,
     nuevas24: abiertas.filter((x) => (x.vt || '') >= desde).length,
     actualizado: hora(indice.actualizado),
+    // Estado de cada fuente: si da error o lleva más de 36 horas sin publicar nada nuevo, se avisa
+    fuentes: Object.values(indice.fuentes || {}).map((f) => {
+      const sinNovedadesH = f.hasta ? Math.round((ahora - new Date(f.hasta)) / 36e5) : null;
+      return {
+        nombre: f.nombre, ultimoDato: f.hasta ? hora(f.hasta) : '—', sinNovedadesH,
+        error: f.error ? `${f.error} (desde ${hora(f.errorDesde)})` : '',
+        aviso: Boolean(f.error) || (sinNovedadesH !== null && sinNovedadesH > 36),
+      };
+    }),
   };
 
   const correo = emailResumenAdmin({

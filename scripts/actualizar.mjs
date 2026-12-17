@@ -522,18 +522,25 @@ async function main() {
         if (conservar(item)) { porId.set(id, item); if (!antes) altas++; }
         else if (porId.delete(id)) bajas++;
       }
+      // hasta: fecha del dato más reciente que publica la fuente (si no avanza en días, la fuente no publica nada nuevo)
       fuentesMeta[feed.clave] = { nombre: feed.nombre, hasta: estado.masReciente, ultimaLectura: AHORA.toISOString(), paginas };
       log(`  ${paginas} páginas leídas · ${cambios.size} con cambios · ${altas} nuevas · ${bajas} retiradas`);
     } catch (e) {
       fallos++;
       log(`  ERROR en ${feed.clave}: ${e.message}. Se mantienen los datos anteriores de esta fuente.`);
+      // Se anota el fallo para el resumen diario (sin perder desde dónde hay que seguir leyendo)
+      fuentesMeta[feed.clave] = {
+        ...(previo || { nombre: feed.nombre }),
+        error: String(e.message || e).slice(0, 200),
+        errorDesde: previo?.errorDesde || AHORA.toISOString(),
+        ultimoIntento: AHORA.toISOString(),
+      };
     }
   }
 
-  if (fallos === FEEDS.length) {
-    console.error('No se pudo leer ninguna fuente. No se guarda nada.');
-    process.exit(1);
-  }
+  // Si ninguna fuente responde (la Plataforma a veces se cae), no se marca la ejecución como fallida:
+  // se conservan los datos, se recalculan los plazos y se siguen enviando las alertas. El resumen diario avisa.
+  if (fallos === FEEDS.length) log('AVISO: no se pudo leer ninguna fuente. Se conservan los datos anteriores.');
 
   // Las licitaciones antiguas, sin municipio: se toma el de la sede del mismo organismo si ya lo conocemos.
   const sedes = new Map();
