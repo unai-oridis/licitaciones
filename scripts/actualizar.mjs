@@ -1,4 +1,4 @@
-// Descarga las licitaciones de la Plataforma de Contratación del Sector Público
+// Descarga las licitaciones de la Plataforma de Contratación del Sector Público y de TED (Unión Europea, ver fuente-ted.mjs)
 // (perfiles alojados + plataformas autonómicas agregadas) en todos sus estados y guarda:
 //   public/data/indice.json          resumen, catálogos y lista de archivos
 //   public/data/abiertas.json        licitaciones en plazo (lo que la web carga al entrar)
@@ -18,6 +18,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { XMLParser } from 'fast-xml-parser';
 import { COMUNIDADES, PROVINCIAS, provinciaDesdeNuts, provinciaDesdeCP, provinciaEnNuts } from './territorio.mjs';
+import { leerTED, aplicarResultado, clavesDe, indiceDuplicados, DIAS_INICIALES_TED } from './fuente-ted.mjs';
 
 const FEEDS = [
   {
@@ -541,6 +542,75 @@ async function main() {
   // Si ninguna fuente responde (la Plataforma a veces se cae), no se marca la ejecución como fallida:
   // se conservan los datos, se recalculan los plazos y se siguen enviando las alertas. El resumen diario avisa.
   if (fallos === FEEDS.length) log('AVISO: no se pudo leer ninguna fuente. Se conservan los datos anteriores.');
+
+  // ---------- TED (Diario Oficial de la Unión Europea): respaldo y contratos que no están en la Plataforma ----------
+  if (process.env.SIN_TED !== '1') {
+    const previo = fuentesMeta.ted;
+    const ahora16 = AHORA.toISOString().slice(0, 16);
+    try {
+      // Se releen 2 días de margen; en la primera vez, los últimos DIAS_INICIALES_TED días.
+      const desde = new Date((previo?.hasta ? new Date(previo.hasta).getTime() : AHORA.getTime() - (DIAS_INICIALES_TED - 2) * 864e5) - 2 * 864e5).toISOString();
+      const recientes = new Date(AHORA.getTime() - 4 * 864e5).toISOString().slice(0, 10);
+      const { licitaciones, resultados, hasta } = await leerTED({ desde, log });
+      const duplicados = indiceDuplicados(porId.values());
+      let altas = 0; let repetidas = 0; let adjudicadas = 0;
+      for (const { id, item: nueva, urls } of licitaciones) {
+        // Ya la tenemos de la Plataforma o de una plataforma autonómica: manda esa.
+        if (clavesDe(nueva, urls).some((k) => duplicados.has(k))) { repetidas++; continue; }
+        const antes = porId.get(id);
+        if (antes && antes.s !== 'PUB') continue; // ya adjudicada: un anuncio antiguo no la devuelve atrás
+        // La primera vez solo cuentan como nuevas (para las alertas) las de los últimos 4 días.
+        const vt = antes?.vt || (previo || nueva.a >= recientes ? ahora16 : `${nueva.a}T00:00`);
+        const item = { id, ...nueva, fp: antes?.fp || nueva.a, vt };
+        item.g = grupoDe(item);
+        if (antes?.g && antes.g !== item.g) item.vg = ahora16;
+        else if (antes?.vg) item.vg = antes.vg;
+        if (conservar(item)) { porId.set(id, item); if (!antes) altas++; }
+      }
+      for (const r of resultados) {
+        const pid = String(r['procedure-identifier'] || '').replace(/[^0-9A-Za-z]/g, '');
+        const x = pid && porId.get(`TED/${pid}`);
+        if (!x || x.s !== 'PUB') continue;
+        aplicarResultado(x, r);
+        if (x.ad?.length && !x.vadj) x.vadj = previo ? ahora16 : `${x.fa}T00:00`;
+        adjudicadas++;
+      }
+      const ultima = [hasta, String(previo?.hasta || '').slice(0, 10)].sort().pop();
+      fuentesMeta.ted = {
+        nombre: 'TED (Diario Oficial de la Unión Europea)',
+        hasta: ultima ? `${ultima}T12:00:00Z` : desde,
+        ultimaLectura: AHORA.toISOString(),
+        anuncios: licitaciones.length,
+        maxHoras: 84, // no publica en fin de semana
+      };
+      log(`  TED: ${licitaciones.length} anuncios · ${altas} nuevas · ${repetidas} ya estaban en la Plataforma · ${adjudicadas} adjudicadas`);
+    } catch (e) {
+      log(`  ERROR en TED: ${e.message}. Se mantienen los datos anteriores de esta fuente.`);
+      fuentesMeta.ted = {
+        ...(previo || { nombre: 'TED (Diario Oficial de la Unión Europea)', maxHoras: 84 }),
+        error: String(e.message || e).slice(0, 200),
+        errorDesde: previo?.errorDesde || AHORA.toISOString(),
+        ultimoIntento: AHORA.toISOString(),
+      };
+    }
+  }
+
+  // Si la Plataforma publica después una licitación que ya teníamos por TED, se queda la de la Plataforma
+  // (con más detalle), conservando cuándo la vimos por primera vez para no avisar dos veces.
+  {
+    const duplicados = indiceDuplicados(porId.values());
+    let fusionadas = 0;
+    for (const [id, x] of porId) {
+      if (x.fu !== 'T') continue;
+      const otra = clavesDe(x).map((k) => duplicados.get(k)).find(Boolean);
+      if (!otra) continue;
+      if (x.vt && (!otra.vt || x.vt < otra.vt)) otra.vt = x.vt;
+      if (x.fp && (!otra.fp || x.fp < otra.fp)) otra.fp = x.fp;
+      porId.delete(id);
+      fusionadas++;
+    }
+    if (fusionadas) log(`  ${fusionadas} licitaciones de TED sustituidas por su versión de la Plataforma`);
+  }
 
   // Las licitaciones antiguas, sin municipio: se toma el de la sede del mismo organismo si ya lo conocemos.
   const sedes = new Map();
