@@ -21,6 +21,7 @@ import { COMUNIDADES, PROVINCIAS, provinciaDesdeNuts, provinciaDesdeCP, provinci
 import { leerTED, aplicarResultado, DIAS_INICIALES_TED } from './fuente-ted.mjs';
 import { leerEuskadi, DIAS_INICIALES_EUSKADI } from './fuente-euskadi.mjs';
 import { leerCataluna, DIAS_INICIALES_CATALUNA } from './fuente-cataluna.mjs';
+import { leerBOE, DIAS_INICIALES_BOE } from './fuente-boe.mjs';
 import { clavesDe, indiceDuplicados, fusionarDuplicados } from './duplicados.mjs';
 
 const FEEDS = [
@@ -388,6 +389,31 @@ async function cargaInicialZip(feed, cambios, estado) {
   }
 }
 
+// Recupera novedades desde `desdeIso` con los ZIP mensuales (mes de `desdeIso` hasta el actual)
+async function recuperarConZip(feed, desdeIso, cambios, estado) {
+  const meses = [];
+  for (let d = new Date(Date.UTC(new Date(desdeIso).getUTCFullYear(), new Date(desdeIso).getUTCMonth(), 1));
+    d <= AHORA; d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1))) {
+    meses.push(`${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+  }
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), `zip-${feed.clave}-`));
+  try {
+    for (const m of meses.slice(-2)) {
+      const destino = path.join(base, `${m}.zip`);
+      const t0 = Date.now();
+      await descargarArchivo(feed.url.replace(/\.atom$/, `_${m}.zip`), destino);
+      log(`  ${m}.zip: ${((await fs.stat(destino)).size / 1e6).toFixed(1)} MB en ${Math.round((Date.now() - t0) / 1000)} s`);
+      const carpeta = path.join(base, m);
+      await ejecutar('unzip', ['-q', '-o', destino, '-d', carpeta], { maxBuffer: 1 << 24 });
+      await fs.rm(destino);
+      for (const f of await listarAtom(carpeta)) procesarPagina(await fs.readFile(f, 'utf8'), feed, cambios, ms(desdeIso), estado);
+      await fs.rm(carpeta, { recursive: true, force: true });
+    }
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+}
+
 // ---------- programa principal ----------
 
 const lineas = (items) => items.map((x) => JSON.stringify(x)).join(',\n');
@@ -504,6 +530,23 @@ async function main() {
       }
       log(`${feed.nombre}: leyendo novedades desde ${desde}`);
       const paginas = await recorrerFeed(feed, desde, cambios, estado);
+      // Si el feed lleva más de 36 h sin nada nuevo, se prueba con el ZIP del mes (otra vía oficial de los mismos
+      // datos abiertos, que a veces está al día aunque el feed no). Como mucho una vez cada 6 horas.
+      let zip = previo?.zip;
+      const parado = AHORA.getTime() - ms(estado.masReciente) > 36 * 3600e3;
+      if (previo?.hasta && parado && process.env.SIN_ZIP !== '1'
+          && (!previo?.zip?.intento || AHORA.getTime() - ms(previo.zip.intento) > 6 * 3600e3)) {
+        const antes = estado.masReciente;
+        try {
+          log(`  ${feed.clave}: el feed no avanza desde ${antes}; probando con el ZIP mensual`);
+          await recuperarConZip(feed, desde, cambios, estado);
+          zip = { intento: AHORA.toISOString(), hasta: estado.masReciente, util: estado.masReciente > antes };
+          log(`  ZIP mensual: ${zip.util ? `datos hasta ${estado.masReciente}` : 'tampoco trae nada nuevo'}`);
+        } catch (e) {
+          zip = { intento: AHORA.toISOString(), error: String(e.message || e).slice(0, 150) };
+          log(`  ZIP mensual no disponible: ${zip.error}`);
+        }
+      }
       let altas = 0;
       let bajas = 0;
       for (const [id, { leida }] of cambios) {
@@ -527,7 +570,7 @@ async function main() {
         else if (porId.delete(id)) bajas++;
       }
       // hasta: fecha del dato más reciente que publica la fuente (si no avanza en días, la fuente no publica nada nuevo)
-      fuentesMeta[feed.clave] = { nombre: feed.nombre, hasta: estado.masReciente, ultimaLectura: AHORA.toISOString(), paginas };
+      fuentesMeta[feed.clave] = { nombre: feed.nombre, hasta: estado.masReciente, ultimaLectura: AHORA.toISOString(), paginas, ...(zip ? { zip } : {}) };
       log(`  ${paginas} páginas leídas · ${cambios.size} con cambios · ${altas} nuevas · ${bajas} retiradas`);
     } catch (e) {
       fallos++;
@@ -668,6 +711,43 @@ async function main() {
       log(`  ERROR en TED: ${e.message}. Se mantienen los datos anteriores de esta fuente.`);
       fuentesMeta.ted = {
         ...(previo || { nombre: 'TED (Diario Oficial de la Unión Europea)', maxHoras: 84 }),
+        error: String(e.message || e).slice(0, 200),
+        errorDesde: previo?.errorDesde || AHORA.toISOString(),
+        ultimoIntento: AHORA.toISOString(),
+      };
+    }
+  }
+
+  // ---------- BOE (sección V-A): licitaciones de organismos del Estado ----------
+  if (process.env.SIN_BOE !== '1') {
+    const previo = fuentesMeta.boe;
+    try {
+      const desdeDia = previo?.hasta
+        ? new Date(new Date(`${previo.hasta.slice(0, 10)}T12:00:00Z`).getTime() + 864e5).toISOString().slice(0, 10)
+        : new Date(AHORA.getTime() - DIAS_INICIALES_BOE * 864e5).toISOString().slice(0, 10);
+      const hoy = AHORA.toISOString().slice(0, 10);
+      if (desdeDia > hoy) log('BOE: nada nuevo que leer hoy');
+      else {
+        const r = await leerBOE({ desde: desdeDia, hastaDia: hoy, log });
+        // Si ya la tenemos de la Plataforma u otra fuente principal, manda esa
+        const duplicados = indiceDuplicados(porId.values());
+        const nuevas = r.licitaciones.filter(({ item }) => !clavesDe(item).some((k) => duplicados.has(k)));
+        const altas = guardarLicitaciones(nuevas, Boolean(previo?.hasta));
+        // El BOE de hoy puede no estar aún publicado del todo a primera hora: se relee hoy en la próxima ejecución
+        const leidoHasta = r.hasta === hoy ? new Date(AHORA.getTime() - 864e5).toISOString().slice(0, 10) : r.hasta;
+        fuentesMeta.boe = {
+          nombre: 'BOE (anuncios de licitación del Estado)',
+          hasta: `${leidoHasta || previo?.hasta?.slice(0, 10) || desdeDia}T12:00:00Z`,
+          ultimaLectura: AHORA.toISOString(),
+          anuncios: r.licitaciones.length,
+          maxHoras: 60,
+        };
+        log(`  BOE: ${r.licitaciones.length} anuncios · ${r.licitaciones.length - nuevas.length} ya estaban · ${altas} nuevas`);
+      }
+    } catch (e) {
+      log(`  ERROR en BOE: ${e.message}. Se mantienen los datos anteriores de esta fuente.`);
+      fuentesMeta.boe = {
+        ...(previo || { nombre: 'BOE (anuncios de licitación del Estado)', maxHoras: 60 }),
         error: String(e.message || e).slice(0, 200),
         errorDesde: previo?.errorDesde || AHORA.toISOString(),
         ultimoIntento: AHORA.toISOString(),

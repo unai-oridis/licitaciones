@@ -1,11 +1,13 @@
 // Detección de una misma licitación publicada en varias fuentes.
 //
 // Fuentes (campo fu): E = Plataforma del Estado, A = plataformas agregadas, T = TED (UE), K = Euskadi (KontratazioA),
-// C = Cataluña (contractaciopublica.cat).
+// C = Cataluña (contractaciopublica.cat), B = BOE.
 // Si una licitación está en varias, se queda la de la fuente más completa y actual (RANGO) y se conserva la
 // primera vez que la vimos (vt, fp), para que las alertas no avisen dos veces.
 
-const RANGO = { K: 3, C: 3, E: 2, A: 2, T: 1 };
+const RANGO = { K: 3, C: 3, E: 2, A: 2, T: 1, B: 1 };
+// Fuentes de respaldo: no traen el enlace del anuncio en todas, así que se comparan también por sus datos
+const RESPALDO = new Set(['T', 'B']);
 const rango = (x) => RANGO[x.fu] ?? 2;
 
 const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -42,10 +44,10 @@ export function clavesDe(x, urls = [x.u]) {
   return [...clavesEnlace(urls), ...clavesDatos(x)];
 }
 
-// Índice de las licitaciones que no son de TED (para descartar anuncios de TED repetidos al leerlos).
+// Índice de las licitaciones que no son de fuentes de respaldo (TED, BOE), para descartar sus anuncios repetidos al leerlos.
 export function indiceDuplicados(items) {
   const idx = new Map();
-  for (const x of items) if (x.fu !== 'T') for (const k of clavesDe(x)) if (!idx.has(k)) idx.set(k, x);
+  for (const x of items) if (!RESPALDO.has(x.fu)) for (const k of clavesDe(x)) if (!idx.has(k)) idx.set(k, x);
   return idx;
 }
 
@@ -54,7 +56,7 @@ export function indiceDuplicados(items) {
 function compatibles(a, b, tipo) {
   if (a.fu === b.fu) return false;
   if (rango(a) === 2 && rango(b) === 2) return false;
-  return tipo === 'enlace' || a.fu === 'T' || b.fu === 'T';
+  return tipo === 'enlace' || RESPALDO.has(a.fu) || RESPALDO.has(b.fu);
 }
 
 // Quita duplicados entre fuentes. Devuelve cuántas se han quitado.
